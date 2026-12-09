@@ -1,0 +1,7 @@
+{
+  "index_name": "rag_capstone_catalog.default.rag_docs_text_index4",
+  "endpoint_name": "databricks-meta-llama-3-3-70b-instruct",
+  "max_tokens": 200,
+  "search_k": 3,
+  "vector_search_endpoint": "capstoneendpoint4"
+}
