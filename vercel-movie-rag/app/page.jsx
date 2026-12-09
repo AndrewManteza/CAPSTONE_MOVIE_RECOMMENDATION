@@ -6,6 +6,8 @@ export default function Home() {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [familyFriendly, setFamilyFriendly] = useState(false);
+  const [genre, setGenre] = useState('');
   const messagesEndRef = useRef(null);
 
   const scrollToBottom = () => {
@@ -20,6 +22,11 @@ export default function Home() {
     if (!input.trim() || loading) return;
 
     const userMessage = { role: 'user', content: input };
+    // send the last 6 turns as conversation history (persisted memory)
+    const history = messages.slice(-6).map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: m.content,
+    }));
     setMessages((prev) => [...prev, userMessage]);
     setInput('');
     setLoading(true);
@@ -31,6 +38,8 @@ export default function Home() {
         body: JSON.stringify({
           question: input,
           sessionId: 'vercel-session',
+          history,
+          filters: { familyFriendly, genre },
         }),
       });
 
@@ -39,6 +48,8 @@ export default function Home() {
       const aiMessage = {
         role: 'assistant',
         content: data.answer || data.error || 'Sorry, I could not get a response.',
+        movies: Array.isArray(data.movies) ? data.movies : [],
+        source: data.source,
       };
       setMessages((prev) => [...prev, aiMessage]);
     } catch (error) {
@@ -154,6 +165,59 @@ export default function Home() {
       fontSize: '13px',
       cursor: 'pointer',
     },
+    controls: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '12px',
+      padding: '10px 20px 0 20px',
+      flexWrap: 'wrap',
+    },
+    checkboxLabel: {
+      color: '#8b949e',
+      fontSize: '13px',
+      display: 'flex',
+      alignItems: 'center',
+      cursor: 'pointer',
+    },
+    genreInput: {
+      padding: '6px 12px',
+      borderRadius: '8px',
+      border: '1px solid #30363d',
+      background: '#0d1117',
+      color: '#c9d1d9',
+      fontSize: '13px',
+      outline: 'none',
+      flex: 1,
+      maxWidth: '220px',
+    },
+    cards: {
+      display: 'flex',
+      flexWrap: 'wrap',
+      gap: '8px',
+      marginTop: '10px',
+    },
+    card: {
+      background: '#0d1117',
+      border: '1px solid #58a6ff',
+      borderRadius: '8px',
+      padding: '8px 12px',
+      minWidth: '140px',
+    },
+    cardTitle: {
+      color: '#58a6ff',
+      fontSize: '14px',
+      fontWeight: 'bold',
+    },
+    cardGenre: {
+      color: '#8b949e',
+      fontSize: '12px',
+      marginTop: '2px',
+    },
+    cardWhy: {
+      color: '#c9d1d9',
+      fontSize: '12px',
+      marginTop: '4px',
+    },
   };
 
   const suggestions = [
@@ -199,6 +263,17 @@ export default function Home() {
             }}
           >
             {msg.content}
+            {msg.role === 'assistant' && msg.movies && msg.movies.length > 0 && (
+              <div style={styles.cards}>
+                {msg.movies.map((mv, j) => (
+                  <div key={j} style={styles.card}>
+                    <div style={styles.cardTitle}>{mv.title}</div>
+                    {mv.genre ? <div style={styles.cardGenre}>{mv.genre}</div> : null}
+                    {mv.why ? <div style={styles.cardWhy}>{mv.why}</div> : null}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ))}
 
@@ -213,6 +288,25 @@ export default function Home() {
           </div>
         )}
         <div ref={messagesEndRef} />
+      </div>
+
+      <div style={styles.controls}>
+        <label style={styles.checkboxLabel}>
+          <input
+            type="checkbox"
+            checked={familyFriendly}
+            onChange={(e) => setFamilyFriendly(e.target.checked)}
+            style={{ marginRight: '6px' }}
+          />
+          Family friendly only
+        </label>
+        <input
+          type="text"
+          style={styles.genreInput}
+          value={genre}
+          onChange={(e) => setGenre(e.target.value)}
+          placeholder="Genre filter (e.g. comedy)"
+        />
       </div>
 
       <div style={styles.inputArea}>

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 // ── Environment Variables (set these in Vercel) ──
-// DATABRICKS_HOST     = https://your-workspace.cloud.databricks.com
+// DATABRICKS_HOST     = https://dbc-ed0aa653-24ab.cloud.databricks.com
 // DATABRICKS_TOKEN    = your personal access token or service principal token
 // DATABRICKS_ENDPOINT = movie-rag-chatbot-endpoint
 
@@ -11,7 +11,7 @@ const DATABRICKS_ENDPOINT = process.env.DATABRICKS_ENDPOINT || 'movie-rag-chatbo
 
 export async function POST(request) {
   try {
-    const { question, sessionId } = await request.json();
+    const { question, sessionId, history = [], filters = {} } = await request.json();
 
     if (!question) {
       return NextResponse.json({ error: 'Question is required' }, { status: 400 });
@@ -28,7 +28,15 @@ export async function POST(request) {
         'Authorization': `Bearer ${DATABRICKS_TOKEN}`,
       },
       body: JSON.stringify({
-        inputs: [{ question: question }],
+        inputs: [{
+          question,
+          // model signature expects JSON-encoded strings for history and filters
+          history: JSON.stringify((Array.isArray(history) ? history : []).slice(-6)),
+          filters: JSON.stringify({
+            family_friendly: Boolean(filters.familyFriendly),
+            genre: (filters.genre || '').trim(),
+          }),
+        }],
       }),
     });
 
@@ -43,15 +51,15 @@ export async function POST(request) {
 
     const data = await response.json();
 
-    // Extract the prediction from the response
-    let answer = 'No response received.';
-    if (data.predictions && data.predictions.length > 0) {
-      answer = data.predictions[0];
-    } else if (data.outputs) {
-      answer = data.outputs[0] || answer;
-    }
+    // predictions[0] = { answer, movies: [{title, genre, why}], source }
+    const result = (data.predictions && data.predictions[0]) || {};
 
-    return NextResponse.json({ answer, sessionId });
+    return NextResponse.json({
+      answer: result.answer || 'No response received.',
+      movies: Array.isArray(result.movies) ? result.movies : [],
+      source: result.source || 'catalog',
+      sessionId,
+    });
   } catch (error) {
     console.error('Chat API error:', error);
     return NextResponse.json(
