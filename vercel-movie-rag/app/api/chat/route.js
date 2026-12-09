@@ -52,12 +52,32 @@ export async function POST(request) {
     const data = await response.json();
 
     // predictions[0] = { answer, movies: [{title, genre, why}], source }
-    const result = (data.predictions && data.predictions[0]) || {};
+    // Normalize defensively: handle dict, JSON-string, or plain-string shapes
+    let answer = 'No response received.';
+    let movies = [];
+    let source = 'catalog';
+
+    let result = (data.predictions && data.predictions[0]) || {};
+    if (typeof result === 'string') {
+      try {
+        const parsed = JSON.parse(result);
+        result = parsed && typeof parsed === 'object' ? parsed : { answer: result };
+      } catch (e) {
+        result = { answer: result };
+      }
+    }
+    if (result && typeof result === 'object') {
+      answer = result.answer || answer;
+      movies = Array.isArray(result.movies) ? result.movies : [];
+      source = result.source || source;
+    } else if (result) {
+      answer = String(result);
+    }
 
     return NextResponse.json({
-      answer: result.answer || 'No response received.',
-      movies: Array.isArray(result.movies) ? result.movies : [],
-      source: result.source || 'catalog',
+      answer,
+      movies,
+      source,
       sessionId,
     });
   } catch (error) {

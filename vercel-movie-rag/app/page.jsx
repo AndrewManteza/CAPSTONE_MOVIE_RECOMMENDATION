@@ -45,10 +45,31 @@ export default function Home() {
 
       const data = await response.json();
 
+      // Defensive: if the answer arrives as a dict or JSON string, unpack it
+      let answerText = data.answer || data.error || 'Sorry, I could not get a response.';
+      let movies = Array.isArray(data.movies) ? data.movies : [];
+      if (answerText && typeof answerText === 'object') {
+        movies = Array.isArray(answerText.movies) ? answerText.movies : movies;
+        answerText = answerText.answer || 'Sorry, I could not get a response.';
+      } else if (
+        typeof answerText === 'string' &&
+        answerText.trim().startsWith('{')
+      ) {
+        try {
+          const parsed = JSON.parse(answerText);
+          if (parsed && parsed.answer) {
+            answerText = parsed.answer;
+            if (Array.isArray(parsed.movies)) movies = parsed.movies;
+          }
+        } catch (e) {
+          // not valid JSON — display as plain text
+        }
+      }
+
       const aiMessage = {
         role: 'assistant',
-        content: data.answer || data.error || 'Sorry, I could not get a response.',
-        movies: Array.isArray(data.movies) ? data.movies : [],
+        content: answerText,
+        movies,
         source: data.source,
       };
       setMessages((prev) => [...prev, aiMessage]);
