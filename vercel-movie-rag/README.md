@@ -55,9 +55,10 @@ User (browser)
 The API route (`/api/chat`) acts as a secure proxy, keeping your Databricks token server-side.
 
 ## Files
-- `app/page.jsx` - Chat UI with movie recommendation interface
+- `app/page.jsx` - Chat UI: mood picker, chat thread, movie "poster" cards, genre / family-friendly filters
+- `app/globals.css` - Dark cinematic theme (design tokens, animations, responsive layout)
 - `app/api/chat/route.js` - Server-side API proxy to Databricks
-- `app/layout.jsx` - Root layout
+- `app/layout.jsx` - Root layout and fonts (Inter + Instrument Serif via `next/font`)
 - `package.json` - Dependencies
 
 ## Notes
