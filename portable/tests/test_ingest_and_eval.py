@@ -70,6 +70,7 @@ def test_pg_retriever_dedupes_then_samples():
     assert [d["title"] for d in retriever.search("q")] == ["A", "B", "C", "D"]
     sampled = retriever.retrieve("q", family_friendly=True, genre="Drama")
     assert len(sampled) == 2 and {d["title"] for d in sampled} <= {"A", "B", "C", "D"}
+
     sql, params = conn.queries[-1]
     assert params["family_friendly"] is True
     assert params["q"] == "q (prefer Drama movies)"
@@ -80,3 +81,13 @@ def test_vote_count_is_kept_for_the_popularity_boost():
     rec = row_to_records({"title": "Up", "overview": "Balloons.", "vote_count": "1234"}, "f.csv")[0]
     assert rec[7] == 1234.0
     assert row_to_records({"title": "Up", "vote_count": "n/a"}, "f.csv")[0][7] == 0.0
+
+
+def test_retrieve_always_keeps_the_best_match_and_still_varies():
+    rows = [(t, "", "", "text", False, "", 1.0) for t in "ABCDEFGHIJ"]
+    retriever = PgHybridRetriever(
+        fake_conn_factory(FakeConn(rows)), HashEmbedder(), candidate_pool=10, final_k=3, rng=random.Random(1)
+    )
+    picks = [[d["title"] for d in retriever.retrieve("q")] for _ in range(20)]
+    assert all(p[0] == "A" and len(p) == 3 and len(set(p)) == 3 for p in picks)
+    assert len({tuple(p[1:]) for p in picks}) > 1  # the other two picks vary

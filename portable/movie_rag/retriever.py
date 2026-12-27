@@ -5,7 +5,10 @@ are merged with reciprocal rank fusion (RRF) plus a popularity boost, then, as i
 the capstone:
   1. keep one chunk per movie title,
   2. keep the top `candidate_pool` titles,
-  3. randomly sample `final_k` of them so repeated asks return varied picks.
+  3. keep the best match, and randomly sample the other `final_k - 1` picks from
+     the rest of the pool, so repeated asks vary but the best match is never lost.
+     (The capstone sampled all `final_k` at random, which dropped the right film
+     for an obvious question about 2 times in 3.)
 """
 
 import random
@@ -157,8 +160,10 @@ class PgHybridRetriever:
         genre: str | None = None,
         exclude: set[str] | list[str] | None = None,
     ) -> list[dict]:
-        """Candidates sampled down to final_k, so repeated asks vary."""
+        """The best match plus a random sample of the rest of the pool, final_k in all."""
         docs = self.search(question, family_friendly, genre, exclude)
-        if len(docs) > self.final_k:
-            docs = self._rng.sample(docs, self.final_k)
-        return docs
+        if self.final_k < 1:
+            return []
+        if len(docs) <= self.final_k:
+            return docs
+        return [docs[0], *self._rng.sample(docs[1:], self.final_k - 1)]
