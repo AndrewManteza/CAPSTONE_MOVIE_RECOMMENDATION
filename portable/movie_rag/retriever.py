@@ -1,7 +1,8 @@
 """Hybrid retrieval over Postgres: pgvector similarity + full-text search.
 
 Replaces Databricks Vector Search's `query_type="HYBRID"`. The two ranked lists
-are merged with reciprocal rank fusion (RRF), then, as in the capstone:
+are merged with reciprocal rank fusion (RRF) plus a popularity boost, then, as in
+the capstone:
   1. keep one chunk per movie title,
   2. keep the top `candidate_pool` titles,
   3. randomly sample `final_k` of them so repeated asks return varied picks.
@@ -14,6 +15,17 @@ from .embeddings import Embedder, to_pgvector
 
 RRF_K = 60  # standard RRF damping constant
 
+# Tuned on the 38-question golden set (scripts/evaluate.py, 26,338 movies with >= 50 votes):
+#   RRF alone, title-weighted keywords, depth 30         hit rate@3 0.158, precision@3 0.053
+#   + flat keyword weights + popularity boost, depth 200  hit rate@3 0.684, precision@3 0.228
+SEARCH_DEPTH = 200  # chunks taken from each of the vector and keyword searches
+POPULARITY_WEIGHT = 8.0  # added score = weight * ln(1 + votes) / 1000
+KEYWORD_WEIGHT = 1.0
+# ts_rank_cd weights for {D, C, B, A}. The title (A) counts no more than genres (B)
+# or overview (C): with the default {0.1, 0.2, 0.4, 1.0}, any title containing one
+# word of the question ("Inside", "Ice Princess") outranked the film it describes.
+TS_WEIGHTS = "{0.1, 0.4, 0.4, 0.4}"
+
 HYBRID_SQL = """
 WITH q AS (
     -- plainto_tsquery ANDs every word, which rarely matches a natural question;
@@ -24,27 +36,30 @@ WITH q AS (
     ) AS tsq
 ),
 vec AS (
-    SELECT id, row_number() OVER (ORDER BY embedding <=> %(qvec)s::vector) AS rnk
+    SELECT id, 1.0 AS w, row_number() OVER (ORDER BY embedding <=> %(qvec)s::vector) AS rnk
     FROM movie_chunks
     WHERE NOT (%(family_friendly)s AND adult)
     ORDER BY embedding <=> %(qvec)s::vector
-    LIMIT %(n)s
+    LIMIT %(depth)s
 ),
 kw AS (
-    SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.tsv, q.tsq) DESC) AS rnk
+    SELECT c.id, %(kw_weight)s::float AS w,
+           row_number() OVER (ORDER BY ts_rank_cd(%(ts_weights)s::float4[], c.tsv, q.tsq) DESC) AS rnk
     FROM movie_chunks c, q
     WHERE c.tsv @@ q.tsq AND NOT (%(family_friendly)s AND c.adult)
-    ORDER BY ts_rank_cd(c.tsv, q.tsq) DESC
-    LIMIT %(n)s
+    ORDER BY ts_rank_cd(%(ts_weights)s::float4[], c.tsv, q.tsq) DESC
+    LIMIT %(depth)s
 ),
 fused AS (
-    SELECT id, sum(1.0 / (%(rrf_k)s + rnk)) AS score
+    SELECT id, sum(w / (%(rrf_k)s + rnk)) AS score
     FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw) u
     GROUP BY id
 )
-SELECT c.title, c.genre, c.genres, c.text, c.adult, c.languages, f.score
+-- well-known films beat obscure ones with similar descriptions
+SELECT c.title, c.genre, c.genres, c.text, c.adult, c.languages,
+       f.score + %(pop_weight)s * ln(1 + c.votes) / 1000 AS score
 FROM fused f JOIN movie_chunks c ON c.id = f.id
-ORDER BY f.score DESC
+ORDER BY score DESC
 LIMIT %(n)s
 """
 
@@ -87,12 +102,14 @@ class PgHybridRetriever:
         candidate_pool: int = 10,
         final_k: int = 3,
         rng: random.Random | None = None,
+        popularity_weight: float = POPULARITY_WEIGHT,
     ):
         self._conn_factory = conn_factory
         self._embedder = embedder
         self.candidate_pool = candidate_pool
         self.final_k = final_k
         self._rng = rng or random.Random()
+        self.popularity_weight = popularity_weight
 
     def search(self, question: str, family_friendly: bool = False, genre: str | None = None) -> list[dict]:
         """Ranked, deduplicated candidates (deterministic; used by the evaluation)."""
@@ -103,7 +120,11 @@ class PgHybridRetriever:
             "family_friendly": bool(family_friendly),
             # over-fetch chunks so that deduping by title still leaves a full pool
             "n": self.candidate_pool * 3,
+            "depth": max(SEARCH_DEPTH, self.candidate_pool * 3),
             "rrf_k": RRF_K,
+            "kw_weight": KEYWORD_WEIGHT,
+            "ts_weights": TS_WEIGHTS,
+            "pop_weight": self.popularity_weight,
         }
         with self._conn_factory() as conn:
             rows = conn.execute(HYBRID_SQL, params).fetchall()

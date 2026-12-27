@@ -85,3 +85,11 @@ def test_pg_quota_stops_at_limit_and_refunds(conn):
     assert (decision.allowed, decision.reason) == (False, "service_busy")
     assert quota.check("c").used == 0
     assert quota.refund("a").used == 1
+
+
+def test_votes_are_stored_and_boost_well_known_titles(conn):
+    votes = dict(conn.execute("SELECT title, max(votes) FROM movie_chunks GROUP BY title").fetchall())
+    assert votes["Inception"] == 30000 and votes["Late Night Thriller"] == 3
+    # both overviews mention a heist and dreams; the far better-known film should rank first
+    titles = [d["title"] for d in make_retriever().search("a heist in dreams")]
+    assert titles.index("Inception") < titles.index("Late Night Thriller")

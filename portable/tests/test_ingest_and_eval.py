@@ -19,7 +19,8 @@ def test_row_to_records_matches_notebook_text_and_cleans_nan():
     }
     records = row_to_records(row, "movies.csv")
     assert len(records) == 1
-    title, genre, genres, adult, languages, text, file_name = records[0]
+    title, genre, genres, adult, languages, text, file_name, votes = records[0]
+    assert votes == 0.0  # no vote_count column
     assert (title, genres, adult, languages, file_name) == ("Up", "Animation", False, "English", "movies.csv")
     # the text splitter strips the trailing space after "Overview:"
     assert text == "Title: Up. Genre: . Genres: Animation. Adult: False. Languages: English. Overview:"
@@ -73,3 +74,9 @@ def test_pg_retriever_dedupes_then_samples():
     assert params["family_friendly"] is True
     assert params["q"] == "q (prefer Drama movies)"
     assert params["n"] == 12
+
+
+def test_vote_count_is_kept_for_the_popularity_boost():
+    rec = row_to_records({"title": "Up", "overview": "Balloons.", "vote_count": "1234"}, "f.csv")[0]
+    assert rec[7] == 1234.0
+    assert row_to_records({"title": "Up", "vote_count": "n/a"}, "f.csv")[0][7] == 0.0

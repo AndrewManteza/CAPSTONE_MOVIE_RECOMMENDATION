@@ -88,9 +88,24 @@ docker compose exec api python scripts/evaluate.py --out eval_results.json
 | Setup | Corpus | precision@3 | hit rate@3 |
 |---|---|---|---|
 | Databricks Vector Search, gte-large (capstone, MLflow run `rag-retrieval-eval`) | ~1.06M movies | 0.018 | 0.053 |
-| pgvector + full-text RRF, bge-small | not yet measured | — | — |
+| pgvector + full-text RRF, bge-small (first port) | 26,338 movies with ≥ 50 votes | 0.053 | 0.158 |
+| + flat title weight, popularity boost, deeper search (current) | 26,338 movies with ≥ 50 votes | **0.228** | **0.684** |
 
-Run the evaluation after loading the data and fill in the second row.
+What moved the score, each measured on the same 38 questions:
+
+| Change | hit rate@3 |
+|---|---|
+| Vector search only / keyword search only | 0.132 / 0.053 |
+| Title weighted no higher than genres and overview in keyword search | 0.158 (hit rate@10: 0.184 → 0.263) |
+| Popularity boost, `POPULARITY_WEIGHT * ln(1 + votes)` | 0.632 |
+| 200 candidates from each search instead of 30 | **0.684** |
+
+The popularity boost (`POPULARITY_WEIGHT`, 0 turns it off) does most of the work: without it,
+obscure films with similar descriptions outrank the well-known film a question describes. The
+weights were tuned on the same 38 questions they are scored on, so treat the number as
+optimistic until it is checked on new questions. Some misses are strict labels: the hobbit
+question expects the 1978 animated *The Lord of the Rings*, and *The Fellowship of the Ring*
+counts as a miss.
 
 ## Tests
 

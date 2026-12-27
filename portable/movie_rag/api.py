@@ -100,6 +100,7 @@ def build_production_components(settings: Settings):
         FastEmbedEmbedder(settings.embed_model),
         candidate_pool=settings.candidate_pool,
         final_k=settings.final_k,
+        popularity_weight=settings.popularity_weight,
     )
     llm = ChatGroq(
         model=settings.llm_model,

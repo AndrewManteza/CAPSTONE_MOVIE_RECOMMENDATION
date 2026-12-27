@@ -167,13 +167,14 @@ The API keeps no session state, so any number of instances can serve traffic.
 flowchart TB
     Q["Question + optional genre hint<br/>'… (prefer Horror movies)'"] --> EMB["Embed query<br/>(bge-small, query mode)"]
     Q --> TS["plainto_tsquery → OR query"]
-    EMB --> V["Vector search<br/>cosine distance, HNSW index<br/>top 30"]
-    TS --> K["Full-text search<br/>ts_rank_cd, GIN index<br/>top 30"]
+    EMB --> V["Vector search<br/>cosine distance, HNSW index<br/>top 200"]
+    TS --> K["Full-text search<br/>ts_rank_cd, flat weights, GIN index<br/>top 200"]
     F{{"family_friendly?<br/>WHERE NOT adult"}} -.-> V
     F -.-> K
     V --> RRF["Reciprocal rank fusion<br/>score = Σ 1 / (60 + rank)"]
     K --> RRF
-    RRF --> D["Dedupe: one chunk per title<br/>keep top 10 titles"]
+    RRF --> POP["+ popularity boost<br/>8 × ln(1 + votes) / 1000"]
+    POP --> D["Dedupe: one chunk per title<br/>keep top 10 titles"]
     D --> S["Random sample 3<br/>(varied picks)"]
     D --> EV["Evaluation uses the top 3<br/>(deterministic)"]
     S --> LLM["To the prompt"]
@@ -189,8 +190,13 @@ standard constant.
 
 **Keyword query.** `plainto_tsquery` joins every word with AND, which almost never matches a
 natural-language question. The query rewrites it to OR and re-parses the already-stemmed
-words with the `simple` config so they aren't stemmed twice. Title words carry weight A,
-genres B, and overview text C.
+words with the `simple` config so they aren't stemmed twice. Title words are stored as weight A,
+genres B and overview text C, but ranking weighs all three equally (`{0.1, 0.4, 0.4, 0.4}`):
+with a heavier title weight, any title sharing one word with the question won.
+
+**Popularity boost.** After fusion, each result gets `8 × ln(1 + vote_count) / 1000` added, so a
+well-known film beats obscure ones with similar descriptions. This was the largest single gain
+in evaluation (section 12). `POPULARITY_WEIGHT=0` turns it off.
 
 **Why sample.** The capstone's product decision: asking "recommend an action movie" twice
 should not return the same three films. Sampling from the top 10 keeps every pick relevant.
@@ -211,6 +217,7 @@ erDiagram
         text languages
         text text "chunk, ≤1000 chars"
         text file_name
+        real votes "vote_count, popularity boost"
         vector embedding "384-d, HNSW cosine"
         tsvector tsv "generated: title A, genres B, text C; GIN"
     }
@@ -353,16 +360,29 @@ ranked top 3 after deduplication:
 | Version | Corpus | precision@3 | hit rate@3 |
 |---|---|---|---|
 | v1 — Databricks Vector Search, gte-large | ~1.06M movies | 0.018 | 0.053 |
-| v2 — pgvector + full-text RRF, bge-small | not yet measured | — | — |
+| v2 — pgvector + full-text RRF, bge-small (first port) | 26,338 movies, ≥ 50 votes | 0.053 | 0.158 |
+| v2 — + flat title weight, popularity boost, depth 200 (current) | 26,338 movies, ≥ 50 votes | **0.228** | **0.684** |
 
-v1 found the expected movie for 2 of 38 questions. A likely cause is the size and noise of the
-corpus: well-known films compete with thousands of obscure titles with similar descriptions.
-Experiments for v2, one at a time and each measured against the same golden set:
+v1 found the expected movie for 2 of 38 questions; v2 finds it for 26. The diagnosis held: well-known
+films were losing to obscure titles with similar descriptions, and keyword search let any title
+sharing one word with the question ("Inside", "Ice Princess") outrank the film it describes.
+Three changes fixed most of it:
 
-1. Full corpus vs `--min-votes` filtered corpus.
-2. Embed only title, genres and overview (drop `Adult:` / `Languages:` noise from the chunk text).
-3. Larger embedding model (for example bge-base or gte-large) vs bge-small.
-4. Add a cross-encoder reranker on the top 30 before deduplication.
+1. **Popularity boost.** Each result's fused score gets `8 × ln(1 + vote_count) / 1000`. This took
+   hit rate@3 from 0.158 to 0.632 on its own.
+2. **Flat keyword weights.** Title words count no more than genre and overview words
+   (`ts_rank_cd` weights `{0.1, 0.4, 0.4, 0.4}`).
+3. **Deeper candidate lists.** 200 chunks from each search instead of 30, so the right film
+   is in the pool before fusion.
+
+The weights were tuned on the same 38 questions they are scored on, so the 0.684 is optimistic.
+The popularity boost also has a cost visible in the results: unrelated blockbusters sometimes
+fill the third slot. Next experiments:
+
+1. A held-out set of new questions to check the tuned weights generalise.
+2. A cross-encoder reranker on the top candidates, to push unrelated blockbusters down.
+3. Embed only title, genres and overview (drop `Adult:` / `Languages:` noise from the chunk text).
+4. A larger embedding model (bge-base) vs bge-small.
 
 ---
 

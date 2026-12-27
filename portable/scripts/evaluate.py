@@ -29,6 +29,7 @@ def main() -> None:
         lambda: connect(settings.database_url),
         FastEmbedEmbedder(settings.embed_model),
         candidate_pool=settings.candidate_pool,
+        popularity_weight=settings.popularity_weight,
     )
     result = evaluate(lambda q: [d["title"] for d in retriever.search(q)], k=args.k)
 
@@ -49,7 +50,12 @@ def main() -> None:
         mlflow.set_experiment("movie-rag-portable")
         with mlflow.start_run(run_name="rag-retrieval-eval"):
             mlflow.log_params(
-                {"k": args.k, "embed_model": settings.embed_model, "retrieval": "pgvector+fts RRF"}
+                {
+                    "k": args.k,
+                    "embed_model": settings.embed_model,
+                    "retrieval": "pgvector+fts RRF+popularity",
+                    "popularity_weight": settings.popularity_weight,
+                }
             )
             mlflow.log_metric("precision_at_k", result["precision_at_k"])
             mlflow.log_metric("hit_rate_at_k", result["hit_rate_at_k"])

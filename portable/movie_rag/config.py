@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     candidate_pool: int = 10
     final_k: int = 3
     history_turns: int = 6
+    # Boost for well-known films (ln of vote count); 0 turns it off
+    popularity_weight: float = 8.0
 
     # Web fallback (DuckDuckGo) when the catalog answer is unhelpful
     web_fallback: bool = True

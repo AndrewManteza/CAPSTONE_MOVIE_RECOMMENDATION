@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS movie_chunks (
     languages  TEXT,
     text       TEXT NOT NULL,
     file_name  TEXT,
+    votes      REAL NOT NULL DEFAULT 0,  -- vote_count, for the popularity boost
     embedding  vector({dim}) NOT NULL,
     -- keyword side of hybrid search; the title is weighted highest
     tsv tsvector GENERATED ALWAYS AS (
@@ -33,6 +34,9 @@ CREATE TABLE IF NOT EXISTS movie_chunks (
         setweight(to_tsvector('english', coalesce(text, '')), 'C')
     ) STORED
 );
+
+-- tables created before the popularity boost existed
+ALTER TABLE movie_chunks ADD COLUMN IF NOT EXISTS votes REAL NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS movie_chunks_embedding_hnsw
     ON movie_chunks USING hnsw (embedding vector_cosine_ops);

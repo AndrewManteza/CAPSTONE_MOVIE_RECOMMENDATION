@@ -37,9 +37,17 @@ def _as_bool(value: object) -> bool:
     return bool(value)
 
 
+def _as_votes(value: object) -> float:
+    try:
+        votes = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return votes if votes > 0 and not math.isnan(votes) else 0.0
+
+
 def row_to_records(row: dict, file_name: str) -> list[tuple]:
     """One CSV row -> one record per text chunk:
-    (title, genre, genres, adult, languages, text, file_name)."""
+    (title, genre, genres, adult, languages, text, file_name, votes)."""
     title = str(_field(row, "title", "Title")).strip()
     if not title:
         return []
@@ -48,13 +56,15 @@ def row_to_records(row: dict, file_name: str) -> list[tuple]:
     adult = _as_bool(_field(row, "adult", "Adult", default=False))
     languages = str(_field(row, "languages", "Languages", "spoken_languages"))
     overview = str(_field(row, "overview", "description", "Description", "synopsis"))
+    votes = _as_votes(_field(row, "vote_count", "votes", default=0))
 
     combined = (
         f"Title: {title}. Genre: {genre}. Genres: {genres}. Adult: {adult}. "
         f"Languages: {languages}. Overview: {overview}"
     )
     return [
-        (title, genre, genres, adult, languages, chunk, file_name) for chunk in SPLITTER.split_text(combined)
+        (title, genre, genres, adult, languages, chunk, file_name, votes)
+        for chunk in SPLITTER.split_text(combined)
     ]
 
 
@@ -92,7 +102,7 @@ def load_csv(
         nonlocal total
         vectors = embedder.embed_documents([r[5] for r in batch])
         with conn.cursor().copy(
-            "COPY movie_chunks (title, genre, genres, adult, languages, text, file_name, embedding) "
+            "COPY movie_chunks (title, genre, genres, adult, languages, text, file_name, votes, embedding) "
             "FROM STDIN"
         ) as copy:
             for record, vec in zip(batch, vectors, strict=True):
