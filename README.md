@@ -1,25 +1,52 @@
-# RAG Chatbot Projects
+# Movie Recommendation RAG
 
-Retrieval-augmented generation (RAG) chatbot built on Databricks with Unity Catalog Vector Search, LangChain, and Databricks-hosted LLMs.
+A conversational movie recommender built on retrieval-augmented generation (RAG). Describe what
+you want to watch, and it recommends films from a catalog of 26,000+ movies, naming only
+movies it actually retrieved.
 
-## Movie Recommendation RAG (Capstone)
+**Live demo:** https://capstonemovierecommendation.vercel.app (10 free questions per day)
 
-- Ingests movie CSVs, chunks text, and indexes it with Databricks Vector Search
-- LangGraph pipeline: retrieve, generate, grade answer, with a DuckDuckGo web fallback when the answer is unhelpful
-- Randomized recommendations: retrieves a wide pool, samples a varied set per call
-- LangGraph MemorySaver for conversation memory, with optional Delta table analytics logging
-- Deployed as an MLflow model behind a Databricks serving endpoint, with a Next.js/Vercel chat frontend
-- Keep-alive job pings and warms the endpoints every 5 days
+## How it works
 
-## Portable version (no Databricks)
+- **Hybrid search** in Postgres: pgvector similarity and full-text search, merged with
+  reciprocal rank fusion, plus a popularity boost so well-known films beat obscure look-alikes
+- **LangGraph pipeline:** rewrite follow-ups → retrieve → generate → grade, with a DuckDuckGo
+  web fallback when the catalog can't answer
+- **Follow-up questions** ("something like that but funnier") are rewritten into a standalone
+  search, and movies already shown aren't suggested again
+- **Varied but relevant picks:** the best match is always included; the other two are drawn
+  from the top 10
+- **Grounded answers:** the reply may only name movies that were retrieved
+- **Free-question limits** per visitor and overall, with a counter and an out-of-questions pop-up
 
-[`portable/`](portable/README.md) ports the same pipeline to FastAPI, Postgres with pgvector,
-LangGraph and gpt-oss-120b on Groq, packaged with Docker and tested in GitHub Actions.
-The Databricks version is preserved at tag `v1-databricks`.
+| Part | Runs on |
+|---|---|
+| Chat UI (Next.js) | Vercel |
+| API (FastAPI in Docker) | Render |
+| Vectors, search, usage counts, chat logs | Neon Postgres + pgvector |
+| LLM | gpt-oss-120b on Groq |
+| Embeddings | `BAAI/bge-small-en-v1.5`, local on CPU |
 
-## System design
+Retrieval on a fixed 38-question set: **hit rate@3 0.684** and **precision@3 0.228**, up from
+0.053 and 0.018 in the Databricks capstone.
 
-[`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) covers requirements, architecture, the request
-flow, retrieval design, data model, ingestion, capacity, deployment, reliability and key
-decisions, with diagrams.
+## Repository
 
+| Path | What it is |
+|---|---|
+| [`portable/`](portable/README.md) | The API, ingestion, evaluation and tests (run it locally with Docker) |
+| [`vercel-movie-rag/`](vercel-movie-rag/README.md) | The Next.js chat front end |
+| [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) | Requirements, architecture, request flow, retrieval, data model, deployment, decisions, evaluation, with diagrams |
+| `*.ipynb` in the root | The original Databricks capstone notebooks |
+
+## History: the Databricks capstone (v1)
+
+The project started as a Databricks capstone, preserved at tag `v1-databricks`:
+
+- Spark ingestion into Delta tables, indexed with Databricks Vector Search (hybrid mode)
+- Llama 3.3 70B on Databricks, served as an MLflow model behind a Model Serving endpoint
+- LangGraph MemorySaver for memory, Delta table chat logging, and a keep-alive job every 5 days
+
+It was ported off Databricks because the free-tier endpoints idle out and the stack is closer
+to what most teams run. [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) compares the two
+versions.

@@ -3,18 +3,24 @@
 A port of the Databricks capstone (tag `v1-databricks`, notebooks in the repo root) to an
 open stack that runs anywhere Docker runs. The pipeline behaves the same as the deployed
 capstone model (MovieRAGModel v5): hybrid retrieval with filters, one result per title,
-randomized picks, JSON answers checked against the retrieved movies, and a DuckDuckGo web
-fallback. Answers come from gpt-oss-120b on Groq (the capstone used Llama 3.3 70B, which Groq has
-since retired; set `LLM_MODEL` to use another Groq model).
+varied picks, JSON answers checked against the retrieved movies, and a DuckDuckGo web
+fallback. On top of that it rewrites follow-up questions, skips movies already shown, always
+keeps the best match, and limits free questions. Answers come from gpt-oss-120b on Groq (the
+capstone used Llama 3.3 70B, which Groq has since retired; set `LLM_MODEL` to use another Groq
+model).
+
+Live: https://capstonemovierecommendation.vercel.app, with this API on Render and the catalog
+in Neon.
 
 ```mermaid
 flowchart LR
     UI[Next.js chat UI<br/>Vercel] -->|POST /chat| API[FastAPI]
     API --> G{{LangGraph}}
-    G -->|1. retrieve| PG[(Postgres<br/>pgvector + full-text)]
-    G -->|2. generate| LLM[gpt-oss-120b<br/>Groq]
-    G -->|3. unhelpful?| WEB[DuckDuckGo]
-    API -->|log turn| PG
+    G -->|1. rewrite follow-up| LLM[gpt-oss-120b<br/>Groq]
+    G -->|2. retrieve| PG[(Postgres<br/>pgvector + full-text)]
+    G -->|3. generate| LLM
+    G -->|4. unhelpful?| WEB[DuckDuckGo]
+    API -->|log turn, count quota| PG
 ```
 
 Full design write-up with diagrams: [docs/SYSTEM_DESIGN.md](../docs/SYSTEM_DESIGN.md).
@@ -28,7 +34,9 @@ Full design write-up with diagrams: [docs/SYSTEM_DESIGN.md](../docs/SYSTEM_DESIG
 | `databricks-gte-large-en` embedding endpoint | `BAAI/bge-small-en-v1.5` via fastembed, running locally on CPU (no API key) |
 | `ChatDatabricks` (Llama 3.3 70B) | `ChatGroq` (gpt-oss-120b; `LLM_MODEL` to change) |
 | MLflow pyfunc on Model Serving + keep-alive job | FastAPI in Docker (`movie_rag/api.py`) |
-| Plain-Python retrieve → generate → grade → fallback | The same flow as a LangGraph state graph (`movie_rag/graph.py`) |
+| Plain-Python retrieve → generate → grade → fallback | The same flow as a LangGraph state graph, plus a follow-up rewrite step (`movie_rag/graph.py`) |
+| 3 picks sampled at random from the top 10 | Best match kept, 2 sampled from the rest; titles already shown are skipped |
+| No usage limit | Free questions per visitor and per day, counted in Postgres (`movie_rag/quota.py`) |
 | Delta table chat logging | `conversation_log` table in Postgres |
 | Evaluation notebook | `scripts/evaluate.py`: same 38 questions and metrics, plus tests in CI |
 
@@ -55,6 +63,7 @@ Ask a question:
 curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{
   "question": "A heist movie that takes place inside dreams",
   "history": [],
+  "seen_titles": [],
   "filters": {"family_friendly": true, "genre": ""}
 }'
 # -> {"answer": "...", "movies": [{"title": "...", "genre": "...", "why": "..."}], "source": "catalog"}
@@ -137,7 +146,18 @@ service container, and a Docker build on every push that touches `portable/`.
   the same value as the API's `API_KEY`. Without it, the
   front end keeps calling the Databricks endpoint.
 
-Free tiers change often; check current limits before you pick a host.
+The live demo uses Vercel, Render (Docker build with root directory `portable`, redeploys on
+push) and Neon (use the pooled `-pooler` connection string for the API). Free tiers change
+often; check current limits before you pick a host.
+
+Useful settings beyond the required ones (see `.env.example`):
+
+| Setting | Default | Why |
+|---|---|---|
+| `LLM_MODEL` | `openai/gpt-oss-120b` | Change when Groq retires a model |
+| `LLM_REASONING_EFFORT` | `low` | gpt-oss's reasoning counts toward `LLM_MAX_TOKENS`; at the default effort, answers were cut off mid-JSON. Leave empty for non-reasoning models |
+| `LLM_MAX_TOKENS` | `1000` | Headroom for reasoning plus the JSON answer |
+| `FREE_QUESTIONS_PER_DAY`, `GLOBAL_DAILY_LIMIT` | `10`, `500` | Free-question limits |
 
 ## Follow-up questions
 
@@ -152,6 +172,13 @@ standalone query using the last 6 turns (skipped when there is no history):
 The chat UI also sends `seen_titles` (movies already shown), which the search skips, so
 "something else?" returns new films.
 
+## Varied picks that keep the best match
+
+The capstone sampled all 3 picks at random from the top 10, which often dropped the film an
+obvious question describes. Now the best-ranked title is always one of the 3, and the other two
+are sampled from the rest. Live, "a heist movie inside dreams" went from Inception 1 time in 3
+to 4 of 4.
+
 ## Known limitations
 
 - Conversation history comes from the client (last 6 turns), as in the deployed capstone.
@@ -159,6 +186,10 @@ The chat UI also sends `seen_titles` (movies already shown), which the search sk
 - Each request opens a new database connection. Add a connection pool (`psycopg_pool`)
   before serving real traffic.
 - The web fallback depends on DuckDuckGo, which rate-limits; on failure the catalog
-  answer is kept.
+  answer is kept. Web results never become movie cards, because the grounding check only
+  allows catalog titles.
+- Render's free plan sleeps when idle, so the first question after a pause takes 30–60 s.
+- Ranking can prefer a sequel: "a farm boy joins a rebellion" usually ranks *The Empire Strikes
+  Back* above *Star Wars*.
 - The chunk text keeps the capstone's format (`Title: … Adult: … Languages: …`) so results are
   comparable. Embedding only the title, genres and overview is an obvious next experiment.
