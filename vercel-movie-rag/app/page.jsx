@@ -342,6 +342,10 @@ export default function Home() {
         .filter((m) => !m.error)
         .slice(-6)
         .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }));
+      // movies already shown in this chat, so the next answer suggests new ones
+      const seenTitles = [
+        ...new Set(messages.flatMap((m) => (m.movies || []).map((mv) => mv.title).filter(Boolean))),
+      ].slice(-100);
 
       setMessages((prev) => [...prev, { role: 'user', content: question }]);
       setInput('');
@@ -355,6 +359,7 @@ export default function Home() {
             question,
             sessionId: 'vercel-session',
             history,
+            seenTitles,
             filters: { familyFriendly, genre },
           }),
         });

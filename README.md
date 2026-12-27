@@ -14,7 +14,7 @@ Retrieval-augmented generation (RAG) chatbot built on Databricks with Unity Cata
 ## Portable version (no Databricks)
 
 [`portable/`](portable/README.md) ports the same pipeline to FastAPI, Postgres with pgvector,
-LangGraph and Llama 3.3 70B on Groq, packaged with Docker and tested in GitHub Actions.
+LangGraph and gpt-oss-120b on Groq, packaged with Docker and tested in GitHub Actions.
 The Databricks version is preserved at tag `v1-databricks`.
 
 ## System design

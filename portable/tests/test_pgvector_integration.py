@@ -93,3 +93,8 @@ def test_votes_are_stored_and_boost_well_known_titles(conn):
     # both overviews mention a heist and dreams; the far better-known film should rank first
     titles = [d["title"] for d in make_retriever().search("a heist in dreams")]
     assert titles.index("Inception") < titles.index("Late Night Thriller")
+
+
+def test_excluded_titles_are_left_out_of_search(conn):
+    titles = [d["title"] for d in make_retriever().search("a heist in dreams", exclude=["inception"])]
+    assert "Inception" not in titles and titles

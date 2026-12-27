@@ -14,7 +14,7 @@ const DATABRICKS_TOKEN = process.env.DATABRICKS_TOKEN;
 const DATABRICKS_ENDPOINT = process.env.DATABRICKS_ENDPOINT || 'movie-rag-chatbot-endpoint';
 
 // Portable backend: FastAPI + Postgres/pgvector (see ../portable)
-async function askPortableApi(request, { question, sessionId, history, filters }) {
+async function askPortableApi(request, { question, sessionId, history, filters, seenTitles }) {
   const response = await fetch(`${RAG_API_URL}/chat`, {
     method: 'POST',
     headers: ragApiHeaders(request),
@@ -29,6 +29,10 @@ async function askPortableApi(request, { question, sessionId, history, filters }
         family_friendly: Boolean(filters.familyFriendly),
         genre: String(filters.genre || '').trim().slice(0, 40),
       },
+      seen_titles: (Array.isArray(seenTitles) ? seenTitles : [])
+        .filter((t) => typeof t === 'string' && t.trim())
+        .slice(-100)
+        .map((t) => t.slice(0, 200)),
     }),
   });
 
@@ -65,14 +69,14 @@ async function askPortableApi(request, { question, sessionId, history, filters }
 
 export async function POST(request) {
   try {
-    const { question, sessionId, history = [], filters = {} } = await request.json();
+    const { question, sessionId, history = [], filters = {}, seenTitles = [] } = await request.json();
 
     if (!question) {
       return NextResponse.json({ error: 'Question is required' }, { status: 400 });
     }
 
     if (RAG_API_URL) {
-      return await askPortableApi(request, { question, sessionId, history, filters });
+      return await askPortableApi(request, { question, sessionId, history, filters, seenTitles });
     }
 
     // Build the Databricks serving endpoint invocation URL

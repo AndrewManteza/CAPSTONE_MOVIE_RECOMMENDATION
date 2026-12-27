@@ -38,6 +38,28 @@ def history_text(history: list[dict] | None, turns: int = 6) -> str:
     )
 
 
+def build_rewrite_prompt(question: str, history: list[dict] | None, turns: int = 6) -> str:
+    return (
+        "You turn a follow-up message in a movie chat into a standalone search query.\n"
+        "Use the conversation to fill in what the message refers to: titles, genres, mood,\n"
+        "era, audience. Keep every preference the user stated. If the message already makes\n"
+        "sense on its own, return it unchanged. Reply with ONLY the query, one line, no quotes.\n\n"
+        f"Conversation so far:\n{history_text(history, turns)}\n\n"
+        f"Follow-up message: {question}\n\nStandalone query:"
+    )
+
+
+def clean_rewrite(raw: str, fallback: str, max_len: int = 300) -> str:
+    """First non-empty line of the model's reply, unquoted; the original question if unusable."""
+    for line in (raw or "").splitlines():
+        line = line.strip().strip('"').strip("'").strip()
+        if line.lower().startswith("standalone query:"):
+            line = line.split(":", 1)[1].strip()
+        if line:
+            return line[:max_len] if not line.startswith("{") else fallback
+    return fallback
+
+
 def build_prompt(
     question: str, docs: list[dict], history: list[dict] | None, source: str, turns: int = 6
 ) -> str:

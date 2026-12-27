@@ -4,14 +4,15 @@ A port of the Databricks capstone (tag `v1-databricks`, notebooks in the repo ro
 open stack that runs anywhere Docker runs. The pipeline behaves the same as the deployed
 capstone model (MovieRAGModel v5): hybrid retrieval with filters, one result per title,
 randomized picks, JSON answers checked against the retrieved movies, and a DuckDuckGo web
-fallback. The same model, Llama 3.3 70B, generates the answers, now through Groq.
+fallback. Answers come from gpt-oss-120b on Groq (the capstone used Llama 3.3 70B, which Groq has
+since retired; set `LLM_MODEL` to use another Groq model).
 
 ```mermaid
 flowchart LR
     UI[Next.js chat UI<br/>Vercel] -->|POST /chat| API[FastAPI]
     API --> G{{LangGraph}}
     G -->|1. retrieve| PG[(Postgres<br/>pgvector + full-text)]
-    G -->|2. generate| LLM[Llama 3.3 70B<br/>Groq]
+    G -->|2. generate| LLM[gpt-oss-120b<br/>Groq]
     G -->|3. unhelpful?| WEB[DuckDuckGo]
     API -->|log turn| PG
 ```
@@ -25,7 +26,7 @@ Full design write-up with diagrams: [docs/SYSTEM_DESIGN.md](../docs/SYSTEM_DESIG
 | Spark + Unity Catalog volume + Delta tables (`RAG_CATALOG_CAPSTONE.ipynb`) | `scripts/ingest.py`: pandas, same chunking, bulk `COPY` into Postgres |
 | Databricks Vector Search, `query_type="HYBRID"` | pgvector cosine search + Postgres full-text search, merged with reciprocal rank fusion (`movie_rag/retriever.py`) |
 | `databricks-gte-large-en` embedding endpoint | `BAAI/bge-small-en-v1.5` via fastembed, running locally on CPU (no API key) |
-| `ChatDatabricks` (Llama 3.3 70B) | `ChatGroq` (Llama 3.3 70B) |
+| `ChatDatabricks` (Llama 3.3 70B) | `ChatGroq` (gpt-oss-120b; `LLM_MODEL` to change) |
 | MLflow pyfunc on Model Serving + keep-alive job | FastAPI in Docker (`movie_rag/api.py`) |
 | Plain-Python retrieve → generate → grade → fallback | The same flow as a LangGraph state graph (`movie_rag/graph.py`) |
 | Delta table chat logging | `conversation_log` table in Postgres |
@@ -137,6 +138,19 @@ service container, and a Docker build on every push that touches `portable/`.
   front end keeps calling the Databricks endpoint.
 
 Free tiers change often; check current limits before you pick a host.
+
+## Follow-up questions
+
+Search only sees one query, so before searching, a follow-up is rewritten by the LLM into a
+standalone query using the last 6 turns (skipped when there is no history):
+
+| Conversation | Follow-up | Searched as |
+|---|---|---|
+| "Recommend a sci-fi movie" → Starship Troopers | "Something like that but funnier" | "funny sci-fi movies similar to Starship Troopers…" → Spaceballs |
+| "A heist movie inside dreams" → Inception | "Anything similar?" | "heist movies set in dreams similar to Inception" → Now You See Me |
+
+The chat UI also sends `seen_titles` (movies already shown), which the search skips, so
+"something else?" returns new films.
 
 ## Known limitations
 

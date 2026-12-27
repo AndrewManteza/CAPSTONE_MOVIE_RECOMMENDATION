@@ -68,11 +68,19 @@ COLUMNS = ["title", "genre", "genres", "text", "adult", "languages", "score"]
 
 class Retriever(Protocol):
     def search(
-        self, question: str, family_friendly: bool = False, genre: str | None = None
+        self,
+        question: str,
+        family_friendly: bool = False,
+        genre: str | None = None,
+        exclude: set[str] | list[str] | None = None,
     ) -> list[dict]: ...
 
     def retrieve(
-        self, question: str, family_friendly: bool = False, genre: str | None = None
+        self,
+        question: str,
+        family_friendly: bool = False,
+        genre: str | None = None,
+        exclude: set[str] | list[str] | None = None,
     ) -> list[dict]: ...
 
 
@@ -81,8 +89,9 @@ def build_query(question: str, genre: str | None) -> str:
     return f"{question} (prefer {genre} movies)" if genre else question
 
 
-def dedupe_by_title(rows: list[dict], limit: int) -> list[dict]:
-    docs, seen = [], set()
+def dedupe_by_title(rows: list[dict], limit: int, exclude=None) -> list[dict]:
+    """One row per title, best first; titles in `exclude` (already recommended) are skipped."""
+    docs, seen = [], {t.strip().lower() for t in exclude or []}
     for d in rows:
         title = (d.get("title") or "").strip()
         if not title or title.lower() in seen:
@@ -111,16 +120,25 @@ class PgHybridRetriever:
         self._rng = rng or random.Random()
         self.popularity_weight = popularity_weight
 
-    def search(self, question: str, family_friendly: bool = False, genre: str | None = None) -> list[dict]:
+    def search(
+        self,
+        question: str,
+        family_friendly: bool = False,
+        genre: str | None = None,
+        exclude: set[str] | list[str] | None = None,
+    ) -> list[dict]:
         """Ranked, deduplicated candidates (deterministic; used by the evaluation)."""
+        exclude = list(exclude or [])
         query = build_query(question, genre)
+        # over-fetch chunks so that deduping by title (and skipping excluded titles)
+        # still leaves a full pool
+        n = (self.candidate_pool + len(exclude)) * 3
         params = {
             "q": query,
             "qvec": to_pgvector(self._embedder.embed_query(query)),
             "family_friendly": bool(family_friendly),
-            # over-fetch chunks so that deduping by title still leaves a full pool
-            "n": self.candidate_pool * 3,
-            "depth": max(SEARCH_DEPTH, self.candidate_pool * 3),
+            "n": n,
+            "depth": max(SEARCH_DEPTH, n),
             "rrf_k": RRF_K,
             "kw_weight": KEYWORD_WEIGHT,
             "ts_weights": TS_WEIGHTS,
@@ -128,11 +146,19 @@ class PgHybridRetriever:
         }
         with self._conn_factory() as conn:
             rows = conn.execute(HYBRID_SQL, params).fetchall()
-        return dedupe_by_title([dict(zip(COLUMNS, r, strict=True)) for r in rows], self.candidate_pool)
+        return dedupe_by_title(
+            [dict(zip(COLUMNS, r, strict=True)) for r in rows], self.candidate_pool, exclude
+        )
 
-    def retrieve(self, question: str, family_friendly: bool = False, genre: str | None = None) -> list[dict]:
+    def retrieve(
+        self,
+        question: str,
+        family_friendly: bool = False,
+        genre: str | None = None,
+        exclude: set[str] | list[str] | None = None,
+    ) -> list[dict]:
         """Candidates sampled down to final_k, so repeated asks vary."""
-        docs = self.search(question, family_friendly, genre)
+        docs = self.search(question, family_friendly, genre, exclude)
         if len(docs) > self.final_k:
             docs = self._rng.sample(docs, self.final_k)
         return docs

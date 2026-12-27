@@ -9,13 +9,20 @@ class FakeRetriever:
     def __init__(self, docs):
         self.docs = docs
         self.calls = []
+        self.excluded = []
 
-    def search(self, question, family_friendly=False, genre=None):
+    def search(self, question, family_friendly=False, genre=None, exclude=None):
         self.calls.append((question, family_friendly, genre))
-        return [d for d in self.docs if not (family_friendly and d.get("adult"))]
+        self.excluded.append(sorted(exclude or []))
+        skip = {t.lower() for t in exclude or []}
+        return [
+            d
+            for d in self.docs
+            if not (family_friendly and d.get("adult")) and d["title"].lower() not in skip
+        ]
 
-    def retrieve(self, question, family_friendly=False, genre=None):
-        return self.search(question, family_friendly, genre)
+    def retrieve(self, question, family_friendly=False, genre=None, exclude=None):
+        return self.search(question, family_friendly, genre, exclude)
 
 
 class FakeWeb:
@@ -71,3 +78,23 @@ def fake_conn_factory(conn):
         yield conn
 
     return factory
+
+
+class _Reply:
+    def __init__(self, content):
+        self.content = content
+
+
+class RecordingLLM:
+    """Returns canned replies in order and records every prompt it was sent."""
+
+    def __init__(self, replies, error_on=None):
+        self.replies = list(replies)
+        self.prompts = []
+        self.error_on = error_on  # index of the call that should raise
+
+    def invoke(self, prompt):
+        self.prompts.append(prompt)
+        if self.error_on is not None and len(self.prompts) - 1 == self.error_on:
+            raise RuntimeError("groq down")
+        return _Reply(self.replies.pop(0))

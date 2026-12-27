@@ -11,10 +11,14 @@ class Settings(BaseSettings):
     # Postgres with the pgvector extension
     database_url: str = "postgresql://movie_rag:movie_rag@localhost:5432/movie_rag"
 
-    # LLM: Llama 3.3 70B on Groq (the capstone used the same model on Databricks)
+    # LLM on Groq. The capstone used Llama 3.3 70B, which Groq no longer serves;
+    # gpt-oss-120b is the largest model Groq offers and returns clean JSON answers.
     groq_api_key: str = ""
-    llm_model: str = "llama-3.3-70b-versatile"
-    llm_max_tokens: int = 500
+    llm_model: str = "openai/gpt-oss-120b"
+    # gpt-oss thinks before answering, and that counts toward max_tokens: at 500 with the
+    # default effort, 2 of 6 answers were cut off mid-JSON. "low" effort used <= 174 tokens.
+    llm_max_tokens: int = 1000
+    llm_reasoning_effort: str = "low"  # low | medium | high; empty for non-reasoning models
     llm_temperature: float = 0.3
 
     # Local embedding model (ONNX, no API key). 384 dimensions.

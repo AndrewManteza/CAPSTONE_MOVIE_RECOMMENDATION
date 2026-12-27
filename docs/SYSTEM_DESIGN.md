@@ -12,7 +12,7 @@ The system exists in two versions that share one pipeline design:
 | Ingestion | Spark notebook → Delta table | Python script → Postgres `COPY` |
 | Vector + keyword search | Databricks Vector Search (hybrid mode) | pgvector + Postgres full-text search, fused with RRF |
 | Embeddings | `databricks-gte-large-en` (hosted endpoint) | `BAAI/bge-small-en-v1.5` (local ONNX via fastembed) |
-| LLM | Llama 3.3 70B on Databricks | Llama 3.3 70B on Groq |
+| LLM | Llama 3.3 70B on Databricks | gpt-oss-120b on Groq (`LLM_MODEL`) |
 | Serving | MLflow pyfunc on Databricks Model Serving | FastAPI in Docker |
 | Orchestration | Plain Python class (`MovieRAGModel` v5) | LangGraph state graph |
 | Chat logging | Delta table | Postgres table |
@@ -30,7 +30,8 @@ The rest of this document describes **v2**. Section 11 explains why it moved off
 - Answer free-text movie requests ("something like Interstellar but more hopeful") with 1–3
   recommendations, each with a one-sentence reason.
 - Filters: family-friendly (exclude adult titles) and a preferred genre.
-- Follow-up questions use the last 6 turns of conversation.
+- Follow-up questions use the last 6 turns of conversation ("like that but funnier" works),
+  and movies already recommended in the chat aren't suggested again.
 - Repeated identical requests return varied picks.
 - When the catalog can't answer, fall back to a web search and say so (`source: "web"`).
 
@@ -67,7 +68,7 @@ flowchart LR
 
     R -->|"SQL: vector + full-text"| PG[("Postgres 17<br/>+ pgvector")]
     API -->|"conversation_log"| PG
-    GEN -->|"chat completion"| LLM["Groq<br/>Llama 3.3 70B"]
+    GEN -->|"chat completion"| LLM["Groq<br/>gpt-oss-120b"]
     G -->|"fallback"| DDG["DuckDuckGo<br/>web search"]
 
     subgraph Offline ["Offline ingestion"]
@@ -102,7 +103,7 @@ sequenceDiagram
     participant G as LangGraph
     participant E as Embedder
     participant PG as Postgres
-    participant LLM as Groq (Llama 3.3 70B)
+    participant LLM as Groq (gpt-oss-120b)
     participant W as DuckDuckGo
 
     User->>UI: "A heist movie inside dreams"
@@ -111,11 +112,15 @@ sequenceDiagram
     API->>API: check API key, validate (length, roles, filters)
     API->>PG: count 1 free question (429 if none left)
     API->>G: invoke(question, history, filters)
+    opt history present
+        G->>LLM: rewrite follow-up as a standalone query
+        LLM-->>G: "funny sci-fi like Stargate"
+    end
     G->>E: embed query
     E-->>G: 384-d vector
     G->>PG: hybrid SQL (vector + full-text, RRF)
     PG-->>G: top 30 chunks
-    G->>G: dedupe by title → top 10 → sample 3
+    G->>G: dedupe by title, skip already-shown → top 10 → sample 3
     G->>LLM: prompt (context + history + question)
     LLM-->>G: JSON {answer, movies}
     G->>G: parse + drop movies not in context
@@ -138,8 +143,9 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> retrieve
-    retrieve --> generate: docs (≤ 3)
+    [*] --> rewrite
+    rewrite --> retrieve: standalone search query
+    retrieve --> generate: docs (≤ 3), already-shown titles excluded
     generate --> grade
     state grade <<choice>>
     grade --> [*]: helpful
@@ -147,7 +153,19 @@ stateDiagram-v2
     web_fallback --> [*]: web answer, or keep catalog answer on error
 ```
 
-**State** (`RAGState`): `question`, `history`, `family_friendly`, `genre`, `docs`, `payload`.
+**State** (`RAGState`): `question`, `history`, `family_friendly`, `genre`, `exclude_titles`,
+`search_query`, `docs`, `payload`.
+
+**Follow-up rewrite** (`rewrite`): search sees only one query, so a follow-up such as "Something
+like that but funnier" used to match the word "funnier" and nothing else. When there is history,
+the LLM first rewrites the message into a standalone query ("funny sci-fi movies similar to
+Starship Troopers") from the last 6 turns. With no history the step is skipped and makes no LLM
+call. If the rewrite fails, the original message is searched. The answer prompt still gets the
+user's own words and the history, so replies read naturally.
+
+**Already-shown titles**: the UI sends `seen_titles`, every movie shown so far in the chat
+(up to 100). The retriever skips them while deduplicating and over-fetches to keep the pool full,
+so "something else?" returns new films.
 
 **Grading rule** (`is_unhelpful`): the answer is unhelpful when nothing was retrieved, the
 model returned no movies, or the answer contains a "could not find"-style phrase.
@@ -341,7 +359,7 @@ flowchart LR
 | Vector store | Postgres + pgvector | Pinecone, Qdrant, Chroma | One database for vectors, keyword search, filters and logs; runs locally and on every major host |
 | Hybrid fusion | RRF | Weighted score sum | No score normalisation or tuning; robust default |
 | Embeddings | bge-small-en-v1.5, local ONNX | Hosted embedding APIs, gte-large | No key, no per-call cost, small (384-d) vectors; trade-off: likely below gte-large on quality |
-| LLM | Llama 3.3 70B on Groq | Claude, Gemini | Same model as v1, so the port changes infrastructure, not model behaviour |
+| LLM | gpt-oss-120b on Groq | Claude, Gemini, Qwen on Groq | The port first kept v1's Llama 3.3 70B; Groq retired it, so the model is now a setting (`LLM_MODEL`). gpt-oss-120b is Groq's largest model and returned well-formed JSON answers in testing |
 | Orchestration | LangGraph | Plain functions | Explicit, testable graph with a conditional fallback edge |
 | Memory | Client sends last 6 turns | Server checkpointer | Stateless API that scales horizontally; matches the deployed v1 |
 | Moving off Databricks | Docker + managed Postgres | Stay on Databricks Free Edition | Free Edition endpoints idle out and need keep-alive jobs, and the stack is closer to what most teams run |

@@ -14,11 +14,12 @@ import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from .config import Settings, get_settings
 from .graph import answer_question
@@ -42,6 +43,10 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=100)
     history: list[Turn] = Field(default_factory=list, max_length=50)
     filters: Filters = Field(default_factory=Filters)
+    # titles already recommended in this conversation; left out of the next search
+    seen_titles: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
+        default_factory=list, max_length=100
+    )
 
 
 class Movie(BaseModel):
@@ -102,11 +107,13 @@ def build_production_components(settings: Settings):
         final_k=settings.final_k,
         popularity_weight=settings.popularity_weight,
     )
+    llm_options = {"reasoning_effort": settings.llm_reasoning_effort} if settings.llm_reasoning_effort else {}
     llm = ChatGroq(
         model=settings.llm_model,
         api_key=settings.groq_api_key,
         max_tokens=settings.llm_max_tokens,
         temperature=settings.llm_temperature,
+        **llm_options,
     )
     graph = build_graph(
         retriever,
@@ -213,6 +220,7 @@ def create_app(
                 history=[t.model_dump() for t in req.history],
                 family_friendly=req.filters.family_friendly,
                 genre=req.filters.genre,
+                exclude_titles=req.seen_titles,
             )
         except Exception:
             log.exception("chat failed")
