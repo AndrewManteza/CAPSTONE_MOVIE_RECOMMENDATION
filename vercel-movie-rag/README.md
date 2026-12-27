@@ -1,67 +1,67 @@
-# Movie RAG Chatbot - Vercel Deployment
+# Movie RAG Chatbot — Next.js front end
 
-A simple Next.js frontend that connects to your Databricks model serving endpoint for AI-powered movie recommendations.
+The chat UI for the movie recommender, deployed on Vercel at
+https://capstonemovierecommendation.vercel.app.
 
-## Quick Start
+It talks to the portable FastAPI backend ([`../portable`](../portable/README.md)) when
+`RAG_API_URL` is set. Without it, it falls back to the original Databricks serving endpoint (v1).
 
-### 1. Install dependencies
+## Features
+
+- Mood picker, chat thread and movie "poster" cards, with genre and family-friendly filters
+- Sends the last 6 turns as history, so follow-up questions work
+- Sends the titles already shown (`seenTitles`), so the next answer suggests new films
+- Free-question counter in the top bar, and a pop-up when the visitor runs out
+
+## Run locally
+
 ```bash
 cd vercel-movie-rag
 npm install
+cp .env.example .env.local     # then fill in the variables below
+npm run dev                    # http://localhost:3000
 ```
 
-### 2. Configure environment variables
-```bash
-cp .env.example .env.local
-# Edit .env.local with your Databricks credentials
-```
+For a local backend, start the API from `../portable` with `docker compose up -d` and set
+`RAG_API_URL=http://localhost:8000`.
 
-Required variables:
+## Environment variables
+
 | Variable | Description | Example |
 |---|---|---|
-| `DATABRICKS_HOST` | Your Databricks workspace URL | `https://your-workspace.cloud.databricks.com` |
-| `DATABRICKS_TOKEN` | Databricks personal access token | `dapi...` |
-| `DATABRICKS_ENDPOINT` | Model serving endpoint name | `movie-rag-chatbot-endpoint` |
+| `RAG_API_URL` | URL of the FastAPI backend | `https://your-api.onrender.com` |
+| `RAG_API_KEY` | Shared secret; must equal `API_KEY` on the API | (a long random string) |
+| `DATABRICKS_HOST` | v1 only: Databricks workspace URL | `https://your-workspace.cloud.databricks.com` |
+| `DATABRICKS_TOKEN` | v1 only: access token | `dapi...` |
+| `DATABRICKS_ENDPOINT` | v1 only: serving endpoint name | `movie-rag-chatbot-endpoint` |
 
-### 3. Run locally
-```bash
-npm run dev
-```
-Open [http://localhost:3000](http://localhost:3000)
-
-## Deploy to Vercel
-
-### Option A: Vercel CLI
-```bash
-npm i -g vercel
-vercel
-```
-
-### Option B: Vercel Dashboard
-1. Push this folder to a GitHub repository
-2. Go to [vercel.com](https://vercel.com) and import the repo
-3. Set environment variables in Project Settings -> Environment Variables
-4. Deploy
+All of them stay server-side. In Vercel, set them under **Settings → Environment Variables**,
+then redeploy: new values only apply to the next deployment.
 
 ## Architecture
 
 ```
 User (browser)
-  -> Vercel (Next.js frontend + API route)
-    -> Databricks Model Serving Endpoint
-      -> RAG pipeline (Vector Search + LLM)
+  -> Vercel: Next.js page + API routes (/api/chat, /api/usage)
+    -> FastAPI on Render (X-API-Key, X-Client-Id)
+      -> LangGraph: rewrite -> retrieve (Neon pgvector) -> generate (Groq) -> web fallback
 ```
 
-The API route (`/api/chat`) acts as a secure proxy, keeping your Databricks token server-side.
+The API routes keep the key server-side and identify each visitor with a keyed hash of their
+IP, so raw IPs never reach the backend.
 
 ## Files
-- `app/page.jsx` - Chat UI: mood picker, chat thread, movie "poster" cards, genre / family-friendly filters
-- `app/globals.css` - Dark cinematic theme (design tokens, animations, responsive layout)
-- `app/api/chat/route.js` - Server-side API proxy to Databricks
-- `app/layout.jsx` - Root layout and fonts (Inter + Instrument Serif via `next/font`)
-- `package.json` - Dependencies
+
+- `app/page.jsx` — chat UI, filters, movie cards, quota meter and out-of-questions dialog
+- `app/globals.css` — dark cinematic theme
+- `app/api/chat/route.js` — proxies chat to the FastAPI backend, or to Databricks without `RAG_API_URL`
+- `app/api/usage/route.js` — returns the visitor's remaining free questions
+- `app/api/_lib/ragApi.js` — shared backend URL, headers and visitor id
+- `app/layout.jsx` — root layout and fonts
 
 ## Notes
-- The Databricks endpoint has scale-to-zero enabled. First request may take 30-60 seconds while it warms up.
-- A keep-alive script runs every 5 days via a scheduled Databricks Job to prevent full idle shutdown.
-- For production, use a Service Principal token instead of a personal access token.
+
+- On Render's free plan the API sleeps after about 15 minutes idle, so the first question after
+  a quiet spell can take 30–60 seconds.
+- Over the limit, the API returns 429. The UI shows the pop-up with `quota_exceeded` (this
+  visitor) or `service_busy` (the daily cap for everyone).

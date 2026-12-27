@@ -19,7 +19,9 @@ The system exists in two versions that share one pipeline design:
 | Front end | Next.js on Vercel | Same app; `RAG_API_URL` switches backends |
 | Tests and CI | Evaluation notebook | pytest (unit + pgvector integration), ruff, Docker build in GitHub Actions |
 
-The rest of this document describes **v2**. Section 11 explains why it moved off Databricks.
+The rest of this document describes **v2**, which is live at
+https://capstonemovierecommendation.vercel.app (Vercel → Render → Neon → Groq, section 9).
+Section 11 explains why it moved off Databricks.
 
 ---
 
@@ -32,7 +34,7 @@ The rest of this document describes **v2**. Section 11 explains why it moved off
 - Filters: family-friendly (exclude adult titles) and a preferred genre.
 - Follow-up questions use the last 6 turns of conversation ("like that but funnier" works),
   and movies already recommended in the chat aren't suggested again.
-- Repeated identical requests return varied picks.
+- Repeated identical requests return varied picks, but always include the best match.
 - When the catalog can't answer, fall back to a web search and say so (`source: "web"`).
 
 **Non-functional**
@@ -66,7 +68,7 @@ flowchart LR
         R --> EMB["fastembed<br/>bge-small-en-v1.5"]
     end
 
-    R -->|"SQL: vector + full-text"| PG[("Postgres 17<br/>+ pgvector")]
+    R -->|"SQL: vector + full-text"| PG[("Postgres<br/>+ pgvector")]
     API -->|"conversation_log"| PG
     GEN -->|"chat completion"| LLM["Groq<br/>gpt-oss-120b"]
     G -->|"fallback"| DDG["DuckDuckGo<br/>web search"]
@@ -79,11 +81,12 @@ flowchart LR
 
 | Component | Responsibility | Code |
 |---|---|---|
-| Next.js UI | Chat, filter chips, movie cards; sends last 6 turns | `vercel-movie-rag/app/page.jsx` |
+| Next.js UI | Chat, filter chips, movie cards, quota meter; sends last 6 turns and shown titles | `vercel-movie-rag/app/page.jsx` |
 | API route | Keeps secrets server-side; picks the backend; normalises the reply | `vercel-movie-rag/app/api/chat/route.js` |
 | FastAPI | Request validation, CORS, error mapping, conversation logging | `portable/movie_rag/api.py` |
-| LangGraph pipeline | retrieve → generate → grade → optional web fallback | `portable/movie_rag/graph.py` |
-| Hybrid retriever | Vector + keyword search, RRF fusion, dedupe, sampling | `portable/movie_rag/retriever.py` |
+| LangGraph pipeline | rewrite follow-up → retrieve → generate → grade → optional web fallback | `portable/movie_rag/graph.py` |
+| Hybrid retriever | Vector + keyword search, RRF fusion, popularity boost, dedupe, skip shown titles, pick best + 2 | `portable/movie_rag/retriever.py` |
+| Quota | Free questions per visitor and per day, atomic counts in Postgres | `portable/movie_rag/quota.py` |
 | Generation | Prompt, JSON parsing, grounding guard, helpfulness check | `portable/movie_rag/generation.py` |
 | Embedder | Local ONNX embeddings, query vs passage encoding | `portable/movie_rag/embeddings.py` |
 | Ingestion | CSV → chunks → embeddings → `COPY`, idempotent per file | `portable/movie_rag/ingest.py` |
@@ -107,7 +110,7 @@ sequenceDiagram
     participant W as DuckDuckGo
 
     User->>UI: "A heist movie inside dreams"
-    UI->>RT: question, last 6 turns, filters
+    UI->>RT: question, last 6 turns, shown titles, filters
     RT->>API: POST /chat
     API->>API: check API key, validate (length, roles, filters)
     API->>PG: count 1 free question (429 if none left)
@@ -119,13 +122,13 @@ sequenceDiagram
     G->>E: embed query
     E-->>G: 384-d vector
     G->>PG: hybrid SQL (vector + full-text, RRF)
-    PG-->>G: top 30 chunks
-    G->>G: dedupe by title, skip already-shown → top 10 → sample 3
+    PG-->>G: ranked chunks
+    G->>G: dedupe by title, skip already-shown → top 10 → best + 2 random
     G->>LLM: prompt (context + history + question)
     LLM-->>G: JSON {answer, movies}
     G->>G: parse + drop movies not in context
     alt answer unhelpful (no movies / "couldn't find")
-        G->>W: search question
+        G->>W: search (rewritten) question
         W-->>G: 3 web results
         G->>LLM: prompt with web context
         LLM-->>G: JSON {answer, movies}
@@ -193,7 +196,7 @@ flowchart TB
     K --> RRF
     RRF --> POP["+ popularity boost<br/>8 × ln(1 + votes) / 1000"]
     POP --> D["Dedupe: one chunk per title<br/>keep top 10 titles"]
-    D --> S["Random sample 3<br/>(varied picks)"]
+    D --> S["Best match + 2 random<br/>from the rest of the top 10"]
     D --> EV["Evaluation uses the top 3<br/>(deterministic)"]
     S --> LLM["To the prompt"]
 ```
@@ -216,8 +219,12 @@ with a heavier title weight, any title sharing one word with the question won.
 well-known film beats obscure ones with similar descriptions. This was the largest single gain
 in evaluation (section 12). `POPULARITY_WEIGHT=0` turns it off.
 
-**Why sample.** The capstone's product decision: asking "recommend an action movie" twice
-should not return the same three films. Sampling from the top 10 keeps every pick relevant.
+**Why sample, and why keep the best match.** The capstone's product decision: asking
+"recommend an action movie" twice should not return the same three films, so picks are drawn
+from the top 10. v1 sampled all three at random, which dropped the film an obvious question
+describes about 2 times in 3 (live, "a heist inside dreams" returned Inception 1 time in 3, and
+the model then fell back to the web with no movie cards). The best-ranked title is now always
+kept and only the other two are sampled: the same question returned Inception 4 of 4 times.
 Evaluation skips the sampling and scores the ranked top 3.
 
 ---
@@ -300,7 +307,8 @@ Rough figures for the full catalog. Measure before relying on them.
 | Text + full-text index | under 1 GB |
 | With `--min-votes 50` | a small fraction of the rows, so it fits free-tier Postgres plans |
 | Embedding at ingest | CPU-bound. Run a sample with `--limit` and time it before loading everything |
-| Per request | 1 query embedding (local), 1 SQL query, 1 LLM call; 2 LLM calls + 1 web search on fallback |
+| Per request | 1 query embedding (local), 1 SQL query, 1 LLM call; +1 LLM call to rewrite a follow-up; +1 LLM call and 1 web search on fallback |
+| LLM tokens | gpt-oss reasons before answering; at `reasoning_effort=low` replies used ≤ 174 of the 1,000-token limit |
 
 The LLM call dominates request latency. Retrieval is one indexed SQL query.
 
@@ -311,13 +319,13 @@ The LLM call dominates request latency. Retrieval is one indexed SQL query.
 ```mermaid
 flowchart LR
     subgraph Vercel
-        FE["Next.js app<br/>+ API route"]
+        FE["Next.js app<br/>+ API routes"]
     end
-    subgraph Container_host ["Container host (Render / Railway / Fly.io)"]
+    subgraph Render ["Render (any container host)"]
         API["movie-rag-api<br/>Docker image<br/>(model baked in)"]
     end
-    subgraph Managed_Postgres ["Managed Postgres (Neon / Supabase)"]
-        DB[("pgvector")]
+    subgraph Neon ["Neon (any Postgres + pgvector)"]
+        DB[("pgvector<br/>26,338 movies")]
     end
     FE -->|"HTTPS, RAG_API_URL"| API
     API -->|"DATABASE_URL"| DB
@@ -326,10 +334,20 @@ flowchart LR
     GH["GitHub Actions"] -->|"lint, tests vs pgvector,<br/>docker build"| API
 ```
 
+**Live deployment**
+
+| Piece | Where | Notes |
+|---|---|---|
+| Front end | Vercel, `capstonemovierecommendation.vercel.app` | `RAG_API_URL`, `RAG_API_KEY` |
+| API | Render web service, Docker build from `portable/` | Redeploys on push; `GROQ_API_KEY`, `DATABASE_URL` (Neon pooled), `API_KEY`, `CORS_ORIGINS` |
+| Database | Neon Postgres 18 + pgvector | 28,095 chunks for 26,338 titles (`--min-votes 50`), plus `usage_quota` and `conversation_log` |
+| LLM | Groq, `openai/gpt-oss-120b` | `LLM_MODEL`, `LLM_REASONING_EFFORT=low` |
+
 - **Local:** `docker compose up` starts Postgres + pgvector (port 5433) and the API (port 8000).
 - **Configuration:** environment variables only (`movie_rag/config.py`); secrets never reach the browser.
 - **Cold starts:** the embedding model is downloaded at image build time, not at first request.
-  Free hosting tiers still sleep when idle, so the first request after a pause is slow.
+  Render's free plan still sleeps after about 15 minutes idle, so the first request after a
+  pause takes 30–60 seconds.
 
 ---
 
@@ -337,7 +355,10 @@ flowchart LR
 
 | Concern | Design |
 |---|---|
-| LLM or retrieval failure | API returns 502 with a generic message; details go to server logs |
+| LLM or retrieval failure | API returns 502 with a generic message and refunds the question; details go to server logs |
+| Model retired by the provider | The model is a setting (`LLM_MODEL`); Groq retiring Llama 3.3 70B was fixed by changing it, no code change |
+| Answer cut off mid-JSON | `reasoning_effort=low` and a 1,000-token limit; an unparsable reply falls back to the retrieved titles |
+| Failed follow-up rewrite | The original message is searched instead |
 | Web search failure or rate limit | Caught in `web_fallback`; the catalog answer is returned |
 | Chat logging failure | Caught and logged; the reply is still returned |
 | Hallucinated titles | Grounding guard removes movies not in the retrieved context |
@@ -362,6 +383,8 @@ flowchart LR
 | LLM | gpt-oss-120b on Groq | Claude, Gemini, Qwen on Groq | The port first kept v1's Llama 3.3 70B; Groq retired it, so the model is now a setting (`LLM_MODEL`). gpt-oss-120b is Groq's largest model and returned well-formed JSON answers in testing |
 | Orchestration | LangGraph | Plain functions | Explicit, testable graph with a conditional fallback edge |
 | Memory | Client sends last 6 turns | Server checkpointer | Stateless API that scales horizontally; matches the deployed v1 |
+| Follow-ups | LLM rewrites the follow-up into a standalone query | Embed the whole history; search the raw message | Search sees one query; the raw message ("funnier?") matched unrelated titles, and embedding the history drowns the new request. Skipped when there is no history, so first questions cost no extra call |
+| Picks | Best match + 2 random from the top 10 | All 3 random (v1); always the top 3 | Keeps variety without losing the right film for obvious questions |
 | Moving off Databricks | Docker + managed Postgres | Stay on Databricks Free Edition | Free Edition endpoints idle out and need keep-alive jobs, and the stack is closer to what most teams run |
 
 ---
