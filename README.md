@@ -11,3 +11,15 @@ Retrieval-augmented generation (RAG) chatbot built on Databricks with Unity Cata
 - Deployed as an MLflow model behind a Databricks serving endpoint, with a Next.js/Vercel chat frontend
 - Keep-alive job pings and warms the endpoints every 5 days
 
+## Portable version (no Databricks)
+
+[`portable/`](portable/README.md) ports the same pipeline to FastAPI, Postgres with pgvector,
+LangGraph and Llama 3.3 70B on Groq, packaged with Docker and tested in GitHub Actions.
+The Databricks version is preserved at tag `v1-databricks`.
+
+## System design
+
+[`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) covers requirements, architecture, the request
+flow, retrieval design, data model, ingestion, capacity, deployment, reliability and key
+decisions, with diagrams.
+

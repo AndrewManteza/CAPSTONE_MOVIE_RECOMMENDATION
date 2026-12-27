@@ -36,6 +36,22 @@ const MOODS = [
 const GENRES = ['Action', 'Comedy', 'Drama', 'Horror', 'Sci-Fi', 'Romance', 'Animation', 'Thriller'];
 
 const COLD_START_MS = 7000;
+const REPO_URL = 'https://github.com/AndrewManteza/CAPSTONE_MOVIE_RECOMMENDATION';
+
+function formatResetTime(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function timeUntil(iso) {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!iso || !Number.isFinite(ms) || ms <= 0) return null;
+  const h = Math.floor(ms / 3600000);
+  const m = Math.max(1, Math.round((ms % 3600000) / 60000));
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
 
 // Deterministic "poster" colors from a movie title
 function posterStyle(title = '') {
@@ -104,7 +120,95 @@ const PlusIcon = () => (
   </svg>
 );
 
+const TicketIcon = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4Z" />
+    <path d="M14 6v2M14 11v2M14 16v2" />
+  </svg>
+);
+
 /* ── Pieces ─────────────────────────────────────────────── */
+function QuotaMeter({ usage, onClick }) {
+  const { limit, remaining } = usage;
+  const pct = limit > 0 ? Math.round((remaining / limit) * 100) : 0;
+  const level = remaining === 0 ? 'empty' : pct <= 30 ? 'low' : 'ok';
+  const reset = formatResetTime(usage.resetsAt);
+  return (
+    <button
+      className={`quota quota-${level}`}
+      onClick={onClick}
+      title={reset ? `Free questions reset at ${reset}` : 'Free questions per day'}
+      aria-label={`${remaining} of ${limit} free questions left today`}
+    >
+      <TicketIcon />
+      <span className="quota-text">
+        <strong>{remaining}</strong>/{limit} <span className="quota-label">free today</span>
+      </span>
+      <span className="quota-bar" aria-hidden="true">
+        <span style={{ width: `${pct}%` }} />
+      </span>
+    </button>
+  );
+}
+
+function LimitDialog({ info, usage, onClose }) {
+  const closeRef = useRef(null);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const reset = formatResetTime(usage?.resetsAt);
+  const until = timeUntil(usage?.resetsAt);
+  const limit = usage?.limit;
+  const titles = {
+    last: 'That was your last free question today',
+    quota_exceeded: "You're out of free questions",
+    service_busy: 'The demo is at capacity for today',
+  };
+  const lead =
+    info.code === 'service_busy'
+      ? 'This demo caps how many questions everyone can ask per day, and that cap has been reached.'
+      : `Every visitor gets ${limit ? `${limit} free questions` : 'a few free questions'} a day, so the demo stays free to run.`;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="limit-title"
+        aria-describedby="limit-body"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-icon"><TicketIcon size={22} /></div>
+        <h2 id="limit-title">{titles[info.code] || titles.quota_exceeded}</h2>
+        <p id="limit-body">
+          {lead}{' '}
+          {reset && (
+            <>
+              They reset at <strong>{reset}</strong>
+              {until ? ` (in ${until})` : ''}.
+            </>
+          )}
+        </p>
+        {info.code === 'last' && (
+          <p className="modal-sub">Your picks are still on screen, and the chat stays here.</p>
+        )}
+        <p className="modal-sub">
+          Want unlimited questions? The project is open source:{' '}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">run your own copy</a>.
+        </p>
+        <button ref={closeRef} className="modal-btn" onClick={onClose}>
+          {info.code === 'last' ? 'See my picks' : 'Got it'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function MovieCard({ movie, index }) {
   const tags = splitGenres(movie.genre);
   return (
@@ -188,8 +292,29 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [familyFriendly, setFamilyFriendly] = useState(false);
   const [genre, setGenre] = useState('');
+  // free-question quota; null = no limit (or not known yet)
+  const [usage, setUsage] = useState(null);
+  const [limitInfo, setLimitInfo] = useState(null); // { code } while the pop-up is open
   const endRef = useRef(null);
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/usage', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => alive && data && setUsage(data.usage || null))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const closeLimit = useCallback(() => {
+    setLimitInfo(null);
+    inputRef.current?.focus();
+  }, []);
+
+  const outOfQuestions = usage !== null && usage.remaining <= 0;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -207,6 +332,10 @@ export default function Home() {
     async (text) => {
       const question = (text ?? input).trim();
       if (!question || loading) return;
+      if (outOfQuestions) {
+        setLimitInfo({ code: 'quota_exceeded' });
+        return;
+      }
 
       // send the last 6 turns as conversation history
       const history = messages
@@ -230,6 +359,16 @@ export default function Home() {
           }),
         });
         const data = await response.json().catch(() => ({}));
+        if (data.usage) setUsage(data.usage);
+
+        if (response.status === 429) {
+          setMessages((prev) => [
+            ...prev,
+            { role: 'assistant', content: data.error || "You've used all of today's free questions.", error: true },
+          ]);
+          setLimitInfo({ code: data.code || 'quota_exceeded' });
+          return;
+        }
 
         if (!response.ok) {
           setMessages((prev) => [
@@ -241,6 +380,10 @@ export default function Home() {
 
         const { answer, movies } = normalizeResponse(data);
         setMessages((prev) => [...prev, { role: 'assistant', content: answer, movies, source: data.source }]);
+        // let the last answer land before telling them it was the last one
+        if (data.usage && data.usage.remaining === 0) {
+          setTimeout(() => setLimitInfo({ code: 'last' }), 1200);
+        }
       } catch {
         setMessages((prev) => [
           ...prev,
@@ -251,7 +394,7 @@ export default function Home() {
         inputRef.current?.focus();
       }
     },
-    [input, loading, messages, familyFriendly, genre]
+    [input, loading, messages, familyFriendly, genre, outOfQuestions]
   );
 
   const handleKeyDown = (e) => {
@@ -282,6 +425,9 @@ export default function Home() {
             <span className="brand-name">Movie<em>RAG</em></span>
           </div>
           <div className="topbar-actions">
+            {usage && (
+              <QuotaMeter usage={usage} onClick={() => outOfQuestions && setLimitInfo({ code: 'quota_exceeded' })} />
+            )}
             <div className="status">
               <span className={`status-dot${loading ? ' busy' : ''}`} />
               {loading ? 'Searching catalog' : 'Databricks RAG'}
@@ -345,7 +491,11 @@ export default function Home() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Something like Interstellar, but more hopeful…"
+                  placeholder={
+                    outOfQuestions
+                      ? `Out of free questions for today${formatResetTime(usage.resetsAt) ? ` · resets at ${formatResetTime(usage.resetsAt)}` : ''}`
+                      : 'Something like Interstellar, but more hopeful…'
+                  }
                   aria-label="Ask for a movie recommendation"
                   autoFocus
                 />
@@ -390,10 +540,18 @@ export default function Home() {
             </div>
             <div className="hint">
               <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+              {usage && (
+                <>
+                  {' · '}
+                  {usage.remaining} of {usage.limit} free questions left today
+                </>
+              )}
             </div>
           </div>
         </footer>
       </div>
+
+      {limitInfo && <LimitDialog info={limitInfo} usage={usage} onClose={closeLimit} />}
     </>
   );
 }

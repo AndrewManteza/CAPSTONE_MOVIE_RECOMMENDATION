@@ -1,0 +1,31 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: movie_rag
+      POSTGRES_PASSWORD: movie_rag
+      POSTGRES_DB: movie_rag
+    ports:
+      - "5433:5432"   # 5433 on the host, so it doesn't clash with a local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U movie_rag"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://movie_rag:movie_rag@db:5432/movie_rag
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data:ro   # put movie CSVs here for scripts/ingest.py
+
+volumes:
+  pgdata:
